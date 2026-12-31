@@ -1,0 +1,48 @@
+// Visible windows, front to back. Kept apart from JUCE to avoid name clashes.
+#include "WindowList.h"
+#ifdef _WIN32
+#include <windows.h>
+#include <dwmapi.h>
+static BOOL CALLBACK visit(HWND h, LPARAM out)
+{
+    DWORD pid = 0, cloaked = 0;
+    GetWindowThreadProcessId(h, &pid);
+    DwmGetWindowAttribute(h, DWMWA_CLOAKED, &cloaked, sizeof(cloaked));
+    wchar_t cls[64] = {};
+    GetClassNameW(h, cls, 64);
+    RECT r;
+    if (IsWindowVisible(h) && ! IsIconic(h) && ! cloaked && pid != GetCurrentProcessId()
+        && GetWindowTextLengthW(h) > 0 && lstrcmpW(cls, L"Progman") != 0
+        && SUCCEEDED(DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &r, sizeof(r))))
+        reinterpret_cast<std::vector<WinRect>*>(out)->push_back({ r.left, r.top, r.right - r.left, r.bottom - r.top });
+    return TRUE;
+}
+std::vector<WinRect> listWindows()
+{
+    std::vector<WinRect> v;
+    EnumWindows(visit, reinterpret_cast<LPARAM>(&v));
+    return v;
+}
+#else
+#include <CoreGraphics/CoreGraphics.h>
+#include <unistd.h>
+std::vector<WinRect> listWindows()
+{
+    std::vector<WinRect> v;
+    auto list = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID);
+    if (list == nullptr) return v;
+    for (CFIndex i = 0; i < CFArrayGetCount(list); ++i)
+    {
+        auto d = (CFDictionaryRef) CFArrayGetValueAtIndex(list, i);
+        int layer = -1, pid = 0;
+        if (auto n = (CFNumberRef) CFDictionaryGetValue(d, kCGWindowLayer)) CFNumberGetValue(n, kCFNumberIntType, &layer);
+        if (auto n = (CFNumberRef) CFDictionaryGetValue(d, kCGWindowOwnerPID)) CFNumberGetValue(n, kCFNumberIntType, &pid);
+        CGRect r;
+        auto b = (CFDictionaryRef) CFDictionaryGetValue(d, kCGWindowBounds);
+        if (layer == 0 && pid != getpid() && b && CGRectMakeWithDictionaryRepresentation(b, &r))
+            v.push_back({ (int) r.origin.x, (int) r.origin.y, (int) r.size.width, (int) r.size.height });
+    }
+    CFRelease(list);
+    return v;
+}
+#endif

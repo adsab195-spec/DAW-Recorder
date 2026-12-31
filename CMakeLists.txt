@@ -1,0 +1,31 @@
+cmake_minimum_required(VERSION 3.22)
+project(DawRecorder VERSION 1.0.0 LANGUAGES C CXX)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
+include(FetchContent)
+FetchContent_Declare(JUCE GIT_REPOSITORY https://github.com/juce-framework/JUCE.git
+                     GIT_TAG 8.0.8 GIT_SHALLOW TRUE)
+FetchContent_MakeAvailable(JUCE)
+
+juce_add_plugin(RecorderSend
+    PRODUCT_NAME "Recorder Send"
+    PLUGIN_MANUFACTURER_CODE Dwrc
+    PLUGIN_CODE Rsnd
+    BUNDLE_ID com.dawrecorder.send
+    FORMATS VST3 AU)
+target_sources(RecorderSend PRIVATE src/Plugin.cpp)
+
+juce_add_gui_app(Recorder PRODUCT_NAME "DAW Recorder" BUNDLE_ID com.dawrecorder.app)
+target_sources(Recorder PRIVATE src/App.cpp src/WindowList.cpp)
+if(WIN32)
+    target_link_libraries(Recorder PRIVATE dwmapi)
+elseif(APPLE)
+    target_link_libraries(Recorder PRIVATE "-framework CoreGraphics")
+endif()
+
+foreach(t RecorderSend Recorder)
+    target_compile_definitions(${t} PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0)
+endforeach()
+target_link_libraries(RecorderSend PRIVATE juce::juce_audio_utils)
+target_link_libraries(Recorder PRIVATE juce::juce_gui_basics juce::juce_audio_formats)

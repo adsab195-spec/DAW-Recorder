@@ -1,0 +1,103 @@
+name: Build DAW Recorder
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release tag to attach builds to, e.g. v1.0 (uses no Actions storage)"
+        required: false
+        default: ""
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.release_tag }}
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Create release if it does not exist
+        if: env.RELEASE_TAG != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          gh release view "$RELEASE_TAG" --repo "$REPO" >/dev/null 2>&1 ||
+          gh release create "$RELEASE_TAG" --repo "$REPO" --generate-notes --target "${{ github.sha }}"
+
+  build:
+    name: ${{ matrix.label }}
+    needs: release
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, label: Windows }
+          - { os: macos-latest, label: macOS-AppleSilicon, minos: "11.0" }
+          - { os: macos-15-intel, label: macOS-Intel, minos: "10.15" }
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build
+        shell: bash
+        run: |
+          cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=${{ matrix.minos }}
+          cmake --build build --config Release --parallel 4
+
+      - name: Bundle ffmpeg and make installer (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          choco install ffmpeg innosetup -y --no-progress
+          mkdir out
+          Copy-Item (Get-ChildItem build -Recurse -Filter "DAW Recorder.exe")[0].FullName out
+          Copy-Item (Get-ChildItem build -Recurse -Directory -Filter "Recorder Send.vst3")[0].FullName out -Recurse
+          Copy-Item "$env:ChocolateyInstall\lib\ffmpeg\tools\ffmpeg\bin\ffmpeg.exe" out
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer\setup.iss
+          if ($LASTEXITCODE -ne 0) { throw "Installer failed" }
+
+      - name: Bundle ffmpeg and make installer (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          APP="root/Applications/DAW Recorder.app"
+          VST="root/Library/Audio/Plug-Ins/VST3"
+          AU="root/Library/Audio/Plug-Ins/Components"
+          mkdir -p root/Applications "$VST" "$AU"
+          cp -R "$(find build -name 'DAW Recorder.app' | head -1)" "$APP"
+          cp -R "$(find build -name 'Recorder Send.vst3' -path '*artefacts*' | head -1)" "$VST/"
+          cp -R "$(find build -name 'Recorder Send.component' -path '*artefacts*' | head -1)" "$AU/"
+          npm install --no-save ffmpeg-static@5.2.0
+          cp node_modules/ffmpeg-static/ffmpeg "$APP/Contents/MacOS/ffmpeg"
+          codesign --force -s - "$APP/Contents/MacOS/ffmpeg"
+          codesign --force -s - "$APP" "$VST/Recorder Send.vst3" "$AU/Recorder Send.component"
+          pkgbuild --analyze --root root parts.plist
+          i=0
+          while /usr/libexec/PlistBuddy -c "Set :$i:BundleIsRelocatable false" parts.plist 2>/dev/null; do i=$((i+1)); done
+          pkgbuild --root root --component-plist parts.plist --identifier com.dawrecorder.pkg \
+            --version 1.1.0 --install-location / "DawRecorder-${{ matrix.label }}.pkg"
+
+      - name: Attach to release
+        if: env.RELEASE_TAG != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$RELEASE_TAG" DawRecorder-* --clobber --repo "${{ github.repository }}"
+
+      - name: Upload temporary artifact
+        if: env.RELEASE_TAG == ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.label }}
+          path: DawRecorder-*
+          retention-days: 1
+          if-no-files-found: error
