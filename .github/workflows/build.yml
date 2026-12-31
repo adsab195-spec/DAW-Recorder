@@ -84,7 +84,7 @@ jobs:
           i=0
           while /usr/libexec/PlistBuddy -c "Set :$i:BundleIsRelocatable false" parts.plist 2>/dev/null; do i=$((i+1)); done
           pkgbuild --root root --component-plist parts.plist --identifier com.dawrecorder.pkg \
-            --version 1.2.0 --install-location / "DawRecorder-${{ matrix.label }}.pkg"
+            --version 1.3.0 --install-location / "DawRecorder-${{ matrix.label }}.pkg"
 
       - name: Attach to release
         if: env.RELEASE_TAG != ''

@@ -1,6 +1,8 @@
 [Setup]
 AppName=DAW Recorder
-AppVersion=1.2.0
+AppVersion=1.3.0
+SetupIconFile=icon.ico
+UninstallDisplayIcon={app}\DAW Recorder.exe
 AppPublisher=AdsMusic
 DefaultDirName={autopf}\DAW Recorder
 DefaultGroupName=DAW Recorder

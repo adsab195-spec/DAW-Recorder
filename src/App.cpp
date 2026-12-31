@@ -2,6 +2,7 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <juce_audio_formats/juce_audio_formats.h>
 #include "Picker.h"
+#include "BinaryData.h"
 
 static juce::String findFfmpeg()
 {
@@ -50,6 +51,7 @@ public:
         setAlwaysOnTop(true);
         setVisible(true);
         styleWindow(getPeer()->getNativeHandle());
+        getPeer()->setIcon(icon);
         startThread();
         startTimerHz(10);
     }
@@ -57,6 +59,7 @@ public:
     ~Main() override
     {
         if (recording) stop();
+        if (saving) { mux.waitForProcessToFinish(600000); updateSaving(); }
         stopThread(2000);
     }
 
@@ -65,11 +68,13 @@ public:
         g.fillAll(juce::Colour(0xff111318));
         g.setColour(juce::Colours::white);
         g.setFont(14.0f);
-        g.drawText("DAW Recorder", 16, 8, 200, 24, juce::Justification::centredLeft);
+        g.drawImage(icon, juce::Rectangle<float>(14, 9, 22, 22));
+        g.drawText("DAW Recorder", 44, 8, 200, 24, juce::Justification::centredLeft);
 
         const auto now = juce::Time::getMillisecondCounterHiRes();
         juce::String big = "00:00";
-        if (countEnd > 0) big = juce::String(juce::jmax(1, (int) std::ceil((countEnd - now) / 1000.0)));
+        if (saving) big = juce::String(percent) + "%";
+        else if (countEnd > 0) big = juce::String(juce::jmax(1, (int) std::ceil((countEnd - now) / 1000.0)));
         else if (recording && rolling)
         {
             const int t = (int) ((now - startMs) / 1000.0);
@@ -79,6 +84,11 @@ public:
         g.setFont(44.0f);
         g.drawText(big, 0, 36, getWidth(), 52, juce::Justification::centred);
 
+        if (saving)
+        {
+            g.setColour(juce::Colour(0xff35d39a));
+            g.fillRect(16, 110, 308 * percent / 100, 3);
+        }
         const bool signal = juce::Time::getMillisecondCounter() - lastPacket.load() < 500;
         g.setColour(juce::Colour(signal ? 0xff35d39a : 0xff6b7280));
         g.setFont(13.0f);
@@ -135,15 +145,34 @@ private:
         juce::StringArray args { findFfmpeg(), "-loglevel", "quiet", "-nostdin", "-y" };
         const auto* d = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay();
         juce::String filter = "scale=trunc(iw/2)*2:trunc(ih/2)*2";
+        auto encode = [&](juce::StringArray a, juce::String vf) {
+        a.addArray({ "-vf", vf, "-c:v", "libx264", "-preset", "ultrafast",
+                        "-tune", "zerolatency", "-pix_fmt", "yuv420p", "-flush_packets", "1", "-muxdelay", "0", "-f", "mpegts", video.getFullPathName() });
+
+            return a;
+        };
+        auto launch = [this](const juce::StringArray& a) {
+            return ffmpeg.start(a, 0) && (juce::Thread::sleep(500), ffmpeg.isRunning());
+        };
+        bool ok = false;
        #if JUCE_WINDOWS
-        args.addArray({ "-f", "gdigrab", "-framerate", "30" });
+        auto px = [d](int v) { return juce::String(juce::roundToInt(v * d->scale)); };
+        juce::String dda = "ddagrab=framerate=30";
         if (! region.isEmpty())
+            dda += ":offset_x=" + px(region.getX()) + ":offset_y=" + px(region.getY())
+                 + ":video_size=" + px(region.getWidth()) + "x" + px(region.getHeight());
+        auto first = args;
+        first.addArray({ "-f", "lavfi", "-i", dda });
+        ok = launch(encode(first, "hwdownload,format=bgra," + filter));
+        if (! ok) // some laptops and remote desktops do not support ddagrab
         {
-            auto px = [d](int v) { return juce::String(juce::roundToInt(v * d->scale)); };
-            args.addArray({ "-offset_x", px(region.getX()), "-offset_y", px(region.getY()),
-                            "-video_size", px(region.getWidth()) + "x" + px(region.getHeight()) });
+            args.addArray({ "-f", "gdigrab", "-framerate", "30" });
+            if (! region.isEmpty())
+                args.addArray({ "-offset_x", px(region.getX()), "-offset_y", px(region.getY()),
+                                "-video_size", px(region.getWidth()) + "x" + px(region.getHeight()) });
+            args.addArray({ "-i", "desktop" });
+            ok = launch(encode(args, filter));
         }
-        args.addArray({ "-i", "desktop" });
        #else
         args.addArray({ "-f", "avfoundation", "-capture_cursor", "1", "-framerate", "30", "-i", "Capture screen 0:none" });
         if (! region.isEmpty()) // fractions work at any Retina scale
@@ -154,11 +183,10 @@ private:
                    + ":iw*" + f(region.getX() - a.getX(), a.getWidth()) + ":ih*" + f(region.getY() - a.getY(), a.getHeight())
                    + "," + filter;
         }
+        ok = launch(encode(args, filter));
        #endif
-        args.addArray({ "-vf", filter, "-c:v", "libx264", "-preset", "ultrafast",
-                        "-tune", "zerolatency", "-pix_fmt", "yuv420p", "-flush_packets", "1", "-muxdelay", "0", "-f", "mpegts", video.getFullPathName() });
 
-        if (! ffmpeg.start(args, 0) || (juce::Thread::sleep(200), ! ffmpeg.isRunning()))
+        if (! ok)
         {
             message = "ffmpeg failed to start";
             button.setButtonText("Record");
@@ -195,13 +223,38 @@ private:
         pick.setEnabled(true);
         full.setEnabled(true);
 
-        juce::ChildProcess mux;
+        duration = (double) written / sampleRate;
+        progress = out.withFileExtension("progress.txt");
         const double shift = offset.getValue() / 1000.0; // positive = audio later
-        juce::StringArray args { findFfmpeg(), "-loglevel", "quiet", "-nostdin", "-y", "-i", video.getFullPathName(),
+        juce::StringArray args { findFfmpeg(), "-loglevel", "quiet", "-nostdin", "-y",
+                                 "-stats_period", "0.2", "-progress", progress.getFullPathName(),
+                                 "-i", video.getFullPathName(),
                                  shift >= 0 ? "-itsoffset" : "-ss", juce::String(std::abs(shift)),
                                  "-i", audio.getFullPathName(), "-c:v", "copy", "-c:a", "aac", "-b:a", "256k",
                                  "-shortest", out.getFullPathName() };
-        if (mux.start(args, 0) && mux.waitForProcessToFinish(600000) && mux.getExitCode() == 0)
+        // Runs in the background; the timer shows the percentage.
+        if (mux.start(args, 0))
+        {
+            saving = true;
+            percent = 0;
+            message = "Saving, please wait...";
+            button.setEnabled(false);
+        }
+        else message = "Merge failed, raw files kept in Movies";
+    }
+
+    void updateSaving()
+    {
+        if (mux.isRunning())
+        {
+            const auto t = progress.loadFileAsString().fromLastOccurrenceOf("out_time_us=", false, false).getLargeIntValue();
+            if (duration > 0) percent = juce::jlimit(percent, 99, (int) (t / (duration * 10000.0)));
+            return;
+        }
+        saving = false;
+        button.setEnabled(true);
+        progress.deleteFile();
+        if (mux.getExitCode() == 0 && out.existsAsFile())
         {
             video.deleteFile();
             audio.deleteFile();
@@ -269,6 +322,7 @@ private:
     void timerCallback() override
     {
         if (countEnd > 0 && juce::Time::getMillisecondCounterHiRes() >= countEnd) { countEnd = 0; start(); }
+        if (saving) updateSaving();
         repaint();
     }
 
@@ -280,6 +334,12 @@ private:
     juce::StreamingSocket server;
     juce::TimeSliceThread disk { "disk" };
     juce::ComponentDragger dragger;
+    juce::Image icon = juce::ImageCache::getFromMemory(BinaryData::icon_png, BinaryData::icon_pngSize);
+    juce::ChildProcess mux;
+    juce::File progress;
+    double duration = 0;
+    int percent = 0;
+    bool saving = false;
     juce::TextButton mini { "-" }, close { "x" };
     double countEnd = 0;
     std::atomic<bool> rolling { false };

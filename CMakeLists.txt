@@ -17,13 +17,17 @@ juce_add_plugin(RecorderSend
     FORMATS VST3 AU)
 target_sources(RecorderSend PRIVATE src/Plugin.cpp)
 
-juce_add_gui_app(Recorder PRODUCT_NAME "DAW Recorder" BUNDLE_ID com.dawrecorder.app)
+juce_add_gui_app(Recorder PRODUCT_NAME "DAW Recorder" COMPANY_NAME "AdsMusic"
+    ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/assets/icon.png" BUNDLE_ID com.dawrecorder.app)
 target_sources(Recorder PRIVATE src/App.cpp src/WindowList.cpp)
 if(WIN32)
     target_link_libraries(Recorder PRIVATE dwmapi)
 elseif(APPLE)
     target_link_libraries(Recorder PRIVATE "-framework CoreGraphics")
 endif()
+
+juce_add_binary_data(Assets SOURCES assets/icon.png)
+target_link_libraries(Recorder PRIVATE Assets)
 
 foreach(t RecorderSend Recorder)
     target_compile_definitions(${t} PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0)
