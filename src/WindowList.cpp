@@ -46,3 +46,21 @@ std::vector<WinRect> listWindows()
     return v;
 }
 #endif
+
+#ifdef _WIN32
+void styleWindow(void* handle)
+{
+    auto h = (HWND) handle;
+    SetWindowDisplayAffinity(h, 0x11); // WDA_EXCLUDEFROMCAPTURE
+    int round = 2;
+    DwmSetWindowAttribute(h, 33, &round, sizeof(round));
+}
+#else
+#include <objc/message.h>
+#include <objc/runtime.h>
+void styleWindow(void* view)
+{
+    auto window = ((id (*)(id, SEL)) objc_msgSend)((id) view, sel_registerName("window"));
+    ((void (*)(id, SEL, unsigned long)) objc_msgSend)(window, sel_registerName("setSharingType:"), 0);
+}
+#endif

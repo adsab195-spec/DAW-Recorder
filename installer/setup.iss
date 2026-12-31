@@ -1,6 +1,7 @@
 [Setup]
 AppName=DAW Recorder
-AppVersion=1.1.0
+AppVersion=1.2.0
+AppPublisher=AdsMusic
 DefaultDirName={autopf}\DAW Recorder
 DefaultGroupName=DAW Recorder
 ArchitecturesAllowed=x64compatible

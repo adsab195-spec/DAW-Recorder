@@ -10,6 +10,7 @@ FetchContent_MakeAvailable(JUCE)
 
 juce_add_plugin(RecorderSend
     PRODUCT_NAME "Recorder Send"
+    COMPANY_NAME "AdsMusic"
     PLUGIN_MANUFACTURER_CODE Dwrc
     PLUGIN_CODE Rsnd
     BUNDLE_ID com.dawrecorder.send
