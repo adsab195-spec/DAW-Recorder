@@ -457,9 +457,10 @@ private:
     {
         panel = std::make_unique<EffectPanel>(effectSettings);
         panel->run = [this](EffectSettings e, bool preview) { effectSettings = e; makeEffect(preview); };
-        panel->closed = [this] {
+        juce::Component::SafePointer<Main> self(this);
+        panel->closed = [this, self] {
             effectSettings = panel->current();
-            juce::MessageManager::callAsync([self = juce::Component::SafePointer<Main>(this)] {
+            juce::MessageManager::callAsync([self] {
                 if (self != nullptr) self->panel.reset();
             });
         };
@@ -500,7 +501,8 @@ private:
             message = "Rendering 3D effect...";
             button.setEnabled(false);
             effectB.setEnabled(false);
-            juce::MessageManager::callAsync([self = juce::Component::SafePointer<Main>(this)] {
+            juce::Component::SafePointer<Main> self(this);
+            juce::MessageManager::callAsync([self] {
                 if (self != nullptr) self->panel.reset();
             });
         }
