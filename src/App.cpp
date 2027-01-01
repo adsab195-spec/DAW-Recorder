@@ -200,6 +200,28 @@ private:
         auto first = args;
         first.addArray({ "-f", "lavfi", "-i", dda });
         ok = launch(encode(first, "hwdownload,format=bgra," + filter));
+        if (! ok) // some laptops and remote desktops do not support ddagrab
+        {
+            args.addArray({ "-f", "gdigrab", "-framerate", juce::String(fps.getSelectedId()) });
+            if (! region.isEmpty())
+                args.addArray({ "-offset_x", px(region.getX()), "-offset_y", px(region.getY()),
+                                "-video_size", px(region.getWidth()) + "x" + px(region.getHeight()) });
+            args.addArray({ "-i", "desktop" });
+            ok = launch(encode(args, filter));
+        }
+       #else
+        args.addArray({ "-f", "avfoundation", "-capture_cursor", "1", "-framerate", juce::String(fps.getSelectedId()), "-i", "Capture screen 0:none" });
+        if (! region.isEmpty()) // fractions work at any Retina scale
+        {
+            const auto a = d->totalArea;
+            auto f = [](int v, int total) { return juce::String((double) v / total, 6); };
+            filter = "crop=iw*" + f(region.getWidth(), a.getWidth()) + ":ih*" + f(region.getHeight(), a.getHeight())
+                   + ":iw*" + f(region.getX() - a.getX(), a.getWidth()) + ":ih*" + f(region.getY() - a.getY(), a.getHeight())
+                   + "," + filter;
+        }
+        ok = launch(encode(args, filter));
+       #endif
+
         return ok;
     }
 
@@ -286,28 +308,6 @@ private:
         parts.clear();
         lengths.clear();
         const bool ok = launchVideo();
-
-        if (! ok) // some laptops and remote desktops do not support ddagrab
-        {
-            args.addArray({ "-f", "gdigrab", "-framerate", juce::String(fps.getSelectedId()) });
-            if (! region.isEmpty())
-                args.addArray({ "-offset_x", px(region.getX()), "-offset_y", px(region.getY()),
-                                "-video_size", px(region.getWidth()) + "x" + px(region.getHeight()) });
-            args.addArray({ "-i", "desktop" });
-            ok = launch(encode(args, filter));
-        }
-       #else
-        args.addArray({ "-f", "avfoundation", "-capture_cursor", "1", "-framerate", juce::String(fps.getSelectedId()), "-i", "Capture screen 0:none" });
-        if (! region.isEmpty()) // fractions work at any Retina scale
-        {
-            const auto a = d->totalArea;
-            auto f = [](int v, int total) { return juce::String((double) v / total, 6); };
-            filter = "crop=iw*" + f(region.getWidth(), a.getWidth()) + ":ih*" + f(region.getHeight(), a.getHeight())
-                   + ":iw*" + f(region.getX() - a.getX(), a.getWidth()) + ":ih*" + f(region.getY() - a.getY(), a.getHeight())
-                   + "," + filter;
-        }
-        ok = launch(encode(args, filter));
-       #endif
 
         if (! ok)
         {
