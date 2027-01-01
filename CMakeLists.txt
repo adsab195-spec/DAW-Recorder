@@ -22,6 +22,7 @@ juce_add_plugin(RecorderSend
 target_sources(RecorderSend PRIVATE src/Plugin.cpp)
 
 juce_add_gui_app(Recorder PRODUCT_NAME "DAW Recorder" COMPANY_NAME "AdsMusic"
+    CAMERA_PERMISSION_ENABLED TRUE CAMERA_PERMISSION_TEXT "Shows your webcam in recordings."
     ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/assets/icon.png" BUNDLE_ID com.dawrecorder.app)
 target_sources(Recorder PRIVATE src/App.cpp src/WindowList.cpp src/Input.cpp)
 if(WIN32)
@@ -35,6 +36,11 @@ target_link_libraries(Recorder PRIVATE Assets)
 
 target_compile_definitions(Recorder PRIVATE
     JUCE_APPLICATION_VERSION_STRING="$<TARGET_PROPERTY:Recorder,JUCE_VERSION>")
+
+target_link_libraries(Recorder PRIVATE juce::juce_video)
+if(WIN32 OR APPLE)
+    target_compile_definitions(Recorder PRIVATE JUCE_USE_CAMERA=1)
+endif()
 
 foreach(t RecorderSend Recorder)
     target_compile_definitions(${t} PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0)

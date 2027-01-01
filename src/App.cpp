@@ -4,6 +4,8 @@
 #include "Picker.h"
 #include "IconButton.h"
 #include "Effects.h"
+#include "Webcam.h"
+#include "ScreenEffect.h"
 #include "BinaryData.h"
 
 static juce::String findFfmpeg()
@@ -61,10 +63,24 @@ public:
             delay.addItem(sec == 0 ? juce::String("No countdown") : juce::String(sec) + " s countdown", sec + 1);
         delay.setSelectedId(6);
         lowPriority(); // ffmpeg inherits it, so the DAW always goes first
+        addAndMakeVisible(showCam);
+        showCam.onClick = [this] {
+            if (! showCam.getToggleState()) webcam.close();
+            else if (! webcam.open()) { showCam.setToggleState(false, juce::dontSendNotification); message = "No camera found"; }
+        };
+        for (auto* b : { &openB, &folderB, &effectB })
+        {
+            addAndMakeVisible(b);
+            b->setEnabled(false);
+            b->setColour(juce::TextButton::buttonColourId, juce::Colour(0xff252a33));
+        }
+        openB.onClick = [this] { lastFile.startAsProcess(); };
+        folderB.onClick = [this] { lastFile.revealToUser(); };
+        effectB.onClick = [this] { makeEffect(); };
         bound = server.createListener(49555, "127.0.0.1");
         disk.startThread();
         setOpaque(true);
-        setSize(340, 372);
+        setSize(340, 440);
         centreWithSize(getWidth(), getHeight());
         addToDesktop(juce::ComponentPeer::windowAppearsOnTaskbar);
         setAlwaysOnTop(true);
@@ -136,6 +152,10 @@ public:
         showHalo.setBounds(16, 290, 308, 24);
         fps.setBounds(16, 318, 100, 24);
         delay.setBounds(124, 318, 200, 24);
+        showCam.setBounds(16, 346, 308, 24);
+        openB.setBounds(16, 376, 100, 30);
+        folderB.setBounds(120, 376, 100, 30);
+        effectB.setBounds(224, 376, 100, 30);
         stopB.setBounds(12, 8, 36, 36);
         pauseB.setBounds(160, 8, 36, 36);
         trashB.setBounds(212, 8, 36, 36);
@@ -186,6 +206,10 @@ private:
         auto encode = [&](juce::StringArray a, juce::String codec, juce::String vf) {
             if (vf.isNotEmpty()) a.addArray({ "-vf", vf });
             a.addArray(juce::StringArray::fromTokens(codec, " ", ""));
+           #if JUCE_WINDOWS
+            // Label the colours so players decode them the way they were encoded.
+            a.addArray({ "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv" });
+           #endif
             a.addArray({ "-flush_packets", "1", "-muxdelay", "0", "-f", "mpegts", video.getFullPathName() });
             return a;
         };
@@ -208,6 +232,7 @@ private:
         const juce::String rate (fps.getSelectedId());
         juce::String dda = "ddagrab=framerate=" + rate;
         auto gdi = args;
+        filter << ":out_color_matrix=bt709:out_range=tv"; // RGB screen to HD video colours
         gdi.addArray({ "-f", "gdigrab", "-framerate", rate });
         if (! region.isEmpty())
         {
@@ -225,12 +250,12 @@ private:
         const juce::StringArray attempts[] = {
             encode(args, nvenc, {}),               // frames stay on the GPU
             encode(args, amf, {}),
-            encode(args, qsv, "hwmap=derive_device=qsv,format=qsv"), // Intel Quick Sync, no CPU copy
+            encode(args, qsv, "hwmap=derive_device=qsv,format=qsv,vpp_qsv=format=nv12:out_color_matrix=bt709:out_range=tv"), // Intel Quick Sync, no CPU copy
             encode(args, qsv, down + ",format=nv12"),
             encode(args, nvenc, down + ",format=yuv420p"),
             encode(args, amf, down + ",format=nv12"),
-            encode(args, x264, down),
-            encode(gdi, x264, filter) };           // last resort
+            encode(args, x264, down + ",format=yuv420p"),
+            encode(gdi, x264, filter + ",format=yuv420p") };           // last resort
        #else
         args.addArray({ "-f", "avfoundation", "-capture_cursor", "1", "-framerate", juce::String(fps.getSelectedId()), "-i", "Capture screen 0:none" });
         if (! region.isEmpty()) // fractions work at any Retina scale
@@ -278,7 +303,8 @@ private:
         for (juce::Component* c : { (juce::Component*) &button, (juce::Component*) &pick, (juce::Component*) &full,
                                     (juce::Component*) &offset, (juce::Component*) &mini, (juce::Component*) &close,
                                     (juce::Component*) &showClicks, (juce::Component*) &showKeys, (juce::Component*) &showHalo,
-                                    (juce::Component*) &fps, (juce::Component*) &delay })
+                                    (juce::Component*) &showCam, (juce::Component*) &openB, (juce::Component*) &folderB,
+                                    (juce::Component*) &effectB, (juce::Component*) &fps, (juce::Component*) &delay })
             c->setVisible(! on);
         for (auto* b : { &stopB, &pauseB, &trashB })
             b->setVisible(on);
@@ -291,7 +317,7 @@ private:
             const auto a = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay()->userArea;
             setBounds(a.getRight() - 290, a.getBottom() - 72, 270, 52);
         }
-        else setBounds(home.x, home.y, 340, 372);
+        else setBounds(home.x, home.y, 340, 440);
         pillShape(getPeer()->getNativeHandle(), on);
     }
 
@@ -426,6 +452,28 @@ private:
         else message = "Merge failed, raw files kept in Movies";
     }
 
+    // Writes a second copy with the effect; the original stays untouched.
+    void makeEffect()
+    {
+        if (saving || recording || countEnd > 0 || ! lastFile.existsAsFile() || duration <= 0) return;
+        out = lastFile.getSiblingFile(lastFile.getFileNameWithoutExtension() + "_3d.mp4");
+        progress = out.withFileExtension("progress.txt");
+        parts.clear();
+        juce::StringArray args { findFfmpeg(), "-loglevel", "quiet", "-nostdin", "-y", "-stats_period", "0.2",
+                                 "-progress", progress.getFullPathName(), "-i", lastFile.getFullPathName(),
+                                 "-filter_complex", screenEffect, "-map", "[out]", "-map", "0:a?",
+                                 "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-c:a", "copy",
+                                 "-t", juce::String(duration, 3), out.getFullPathName() };
+        if (mux.start(args, 0))
+        {
+            saving = true;
+            percent = 0;
+            message = "Rendering 3D effect...";
+            button.setEnabled(false);
+            effectB.setEnabled(false);
+        }
+    }
+
     void updateSaving()
     {
         if (mux.isRunning())
@@ -436,6 +484,7 @@ private:
         }
         saving = false;
         button.setEnabled(true);
+        effectB.setEnabled(lastFile.existsAsFile());
         progress.deleteFile();
         if (mux.getExitCode() == 0 && out.existsAsFile())
         {
@@ -444,8 +493,10 @@ private:
             video.deleteFile();
             audio.deleteFile();
             message = "Saved (" + encoderName + ")";
+            lastFile = out;
+            for (auto* b : { &openB, &folderB, &effectB }) b->setEnabled(true);
         }
-        else message = "Merge failed, raw files kept in Movies";
+        else message = out.getFileName().endsWith("_3d.mp4") ? "3D effect failed" : "Merge failed, raw files kept in Movies";
     }
 
     // Audio starts with the first video frame. Silence is added only if the DAW stops sending.
@@ -551,6 +602,10 @@ private:
                        showHalo { "Highlight cursor" };
     juce::ComboBox fps, delay;
     Effects effects;
+    Webcam webcam;
+    juce::ToggleButton showCam { "Webcam (drag its frame, scroll to resize)" };
+    juce::TextButton openB { "Open video" }, folderB { "Show folder" }, effectB { "3D effect" };
+    juce::File lastFile;
     juce::TextButton mini { "-" }, close { "x" };
     double countEnd = 0;
     std::atomic<bool> rolling { false };
