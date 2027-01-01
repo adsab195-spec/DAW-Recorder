@@ -73,7 +73,7 @@ struct Effects : private juce::Timer
             g.setColour(juce::Colours::white);
             g.drawText(combo, box, juce::Justification::centred);
         };
-        startTimerHz(60);
+        startTimerHz(30);
     }
 
 private:
@@ -105,7 +105,7 @@ private:
             for (int i = 0; i < 3; ++i)
             {
                 const bool was = pad.lit[i] > 0;
-                pad.lit[i] = pressed[i] ? 8 : juce::jmax(0, pad.lit[i] - 1); // quick clicks stay visible
+                pad.lit[i] = pressed[i] ? 4 : juce::jmax(0, pad.lit[i] - 1); // quick clicks stay visible
                 changed = changed || was != (pad.lit[i] > 0);
             }
             if (! pad.moved) // bottom right, above the recording bar
@@ -118,7 +118,7 @@ private:
             if (changed) pad.repaint();
         }
 
-        if (in.combo != nullptr) { combo = in.combo; keyTicks = 90; text.repaint(); }
+        if (in.combo != nullptr) { combo = in.combo; keyTicks = 45; text.repaint(); }
         else if (keyTicks > 0) --keyTicks;
         const auto a = area.isEmpty() ? d->userArea : area;
         text.setCentrePosition(a.getCentreX(), a.getBottom() - 70);

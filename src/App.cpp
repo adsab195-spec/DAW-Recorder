@@ -60,6 +60,7 @@ public:
         for (int sec : { 0, 3, 5, 10 })
             delay.addItem(sec == 0 ? juce::String("No countdown") : juce::String(sec) + " s countdown", sec + 1);
         delay.setSelectedId(6);
+        lowPriority(); // ffmpeg inherits it, so the DAW always goes first
         bound = server.createListener(49555, "127.0.0.1");
         disk.startThread();
         setOpaque(true);
@@ -181,34 +182,46 @@ private:
         juce::StringArray args { findFfmpeg(), "-loglevel", "quiet", "-nostdin", "-y" };
         const auto* d = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay();
         juce::String filter = "scale=trunc(iw/2)*2:trunc(ih/2)*2";
-        auto encode = [&](juce::StringArray a, juce::String vf) {
-        a.addArray({ "-vf", vf, "-c:v", "libx264", "-preset", "ultrafast",
-                        "-tune", "zerolatency", "-pix_fmt", "yuv420p", "-flush_packets", "1", "-muxdelay", "0", "-f", "mpegts", video.getFullPathName() });
-
+        // Graphics-card encoders first: they leave the CPU to the DAW. x264 is the fallback.
+        auto encode = [&](juce::StringArray a, juce::String codec, juce::String vf) {
+            if (vf.isNotEmpty()) a.addArray({ "-vf", vf });
+            a.addArray(juce::StringArray::fromTokens(codec, " ", ""));
+            a.addArray({ "-flush_packets", "1", "-muxdelay", "0", "-f", "mpegts", video.getFullPathName() });
             return a;
         };
         auto launch = [this](const juce::StringArray& a) {
-            return ffmpeg.start(a, 0) && (juce::Thread::sleep(500), ffmpeg.isRunning());
+            return ffmpeg.start(a, 0) && (juce::Thread::sleep(700), ffmpeg.isRunning());
         };
-        bool ok = false;
+        const juce::String x264 = "-c:v libx264 -preset ultrafast -tune zerolatency -threads 4 -pix_fmt yuv420p";
        #if JUCE_WINDOWS
-        auto px = [d](int v) { return juce::String(juce::roundToInt(v * d->scale)); };
-        juce::String dda = "ddagrab=framerate=" + juce::String(fps.getSelectedId());
+        auto even = [d](int v) { return juce::roundToInt(v * d->scale) & ~1; };
+        auto pos = [d](int v) { return juce::String(juce::roundToInt(v * d->scale)); };
+        const juce::String rate (fps.getSelectedId());
+        juce::String dda = "ddagrab=framerate=" + rate;
+        auto gdi = args;
+        gdi.addArray({ "-f", "gdigrab", "-framerate", rate });
         if (! region.isEmpty())
-            dda += ":offset_x=" + px(region.getX()) + ":offset_y=" + px(region.getY())
-                 + ":video_size=" + px(region.getWidth()) + "x" + px(region.getHeight());
-        auto first = args;
-        first.addArray({ "-f", "lavfi", "-i", dda });
-        ok = launch(encode(first, "hwdownload,format=bgra," + filter));
-        if (! ok) // some laptops and remote desktops do not support ddagrab
         {
-            args.addArray({ "-f", "gdigrab", "-framerate", juce::String(fps.getSelectedId()) });
-            if (! region.isEmpty())
-                args.addArray({ "-offset_x", px(region.getX()), "-offset_y", px(region.getY()),
-                                "-video_size", px(region.getWidth()) + "x" + px(region.getHeight()) });
-            args.addArray({ "-i", "desktop" });
-            ok = launch(encode(args, filter));
+            const auto size = juce::String(even(region.getWidth())) + "x" + juce::String(even(region.getHeight()));
+            dda += ":offset_x=" + pos(region.getX()) + ":offset_y=" + pos(region.getY()) + ":video_size=" + size;
+            gdi.addArray({ "-offset_x", pos(region.getX()), "-offset_y", pos(region.getY()), "-video_size", size });
         }
+        gdi.addArray({ "-i", "desktop" });
+        args.addArray({ "-f", "lavfi", "-i", dda });
+
+        const juce::String nvenc = "-c:v h264_nvenc -preset p1 -rc vbr -cq 23 -b:v 0 -delay 0 -zerolatency 1",
+                           amf = "-c:v h264_amf -usage ultralowlatency -quality speed -rc cqp -qp_i 23 -qp_p 23",
+                           qsv = "-c:v h264_qsv -preset veryfast -global_quality 23 -async_depth 1";
+        const juce::String down = "hwdownload,format=bgra," + filter;
+        const juce::StringArray attempts[] = {
+            encode(args, nvenc, {}),               // frames stay on the GPU
+            encode(args, amf, {}),
+            encode(args, qsv, "hwmap=derive_device=qsv,format=qsv"), // Intel Quick Sync, no CPU copy
+            encode(args, qsv, down + ",format=nv12"),
+            encode(args, nvenc, down + ",format=yuv420p"),
+            encode(args, amf, down + ",format=nv12"),
+            encode(args, x264, down),
+            encode(gdi, x264, filter) };           // last resort
        #else
         args.addArray({ "-f", "avfoundation", "-capture_cursor", "1", "-framerate", juce::String(fps.getSelectedId()), "-i", "Capture screen 0:none" });
         if (! region.isEmpty()) // fractions work at any Retina scale
@@ -219,10 +232,22 @@ private:
                    + ":iw*" + f(region.getX() - a.getX(), a.getWidth()) + ":ih*" + f(region.getY() - a.getY(), a.getHeight())
                    + "," + filter;
         }
-        ok = launch(encode(args, filter));
+        const juce::StringArray attempts[] = {
+            encode(args, "-c:v h264_videotoolbox -realtime 1 -b:v 16M -pix_fmt nv12", filter),
+            encode(args, x264, filter) };
        #endif
 
-        return ok;
+        // Remember what worked, so resume uses the same encoder straight away.
+        const int count = juce::numElementsInArray(attempts);
+        auto remember = [this](const juce::StringArray& a) {
+            encoderName = a[a.indexOf("-c:v") + 1];
+            if (a.joinIntoString(" ").contains("hwdownload")) encoderName << " + CPU copy";
+        };
+        if (encoder >= 0 && launch(attempts[encoder]))
+            return true;
+        for (int n = 0; n < count; ++n)
+            if (launch(attempts[n])) { encoder = n; remember(attempts[n]); return true; }
+        return false;
     }
 
     void setBar(bool on)
@@ -306,6 +331,7 @@ private:
         audio = out.withFileExtension("audio.wav");
 
         parts.clear();
+        encoder = -1;
         lengths.clear();
         const bool ok = launchVideo();
 
@@ -394,7 +420,7 @@ private:
             out.withFileExtension("list.txt").deleteFile();
             video.deleteFile();
             audio.deleteFile();
-            message = "Saved " + out.getFileName();
+            message = "Saved (" + encoderName + ")";
         }
         else message = "Merge failed, raw files kept in Movies";
     }
@@ -496,6 +522,8 @@ private:
     juce::uint32 confirmUntil = 0;
     std::atomic<bool> paused { false };
     bool bar = false;
+    int encoder = -1;
+    juce::String encoderName;
     juce::ToggleButton showClicks { "Show mouse buttons ||| (drag to move)" }, showKeys { "Show keyboard keys" },
                        showHalo { "Highlight cursor" };
     juce::ComboBox fps, delay;

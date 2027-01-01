@@ -10,3 +10,5 @@ void pillShape(void* nativeHandle, bool pill);
 struct InputState { int x = 0, y = 0; bool left = false, right = false, middle = false; const char* combo = nullptr; };
 InputState readInput(bool keys);
 void requestKeyAccess();
+// Below-normal priority for this app and the processes it starts.
+void lowPriority();

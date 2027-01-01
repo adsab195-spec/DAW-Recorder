@@ -77,3 +77,10 @@ void pillShape(void* handle, bool pill)
     (void) handle; (void) pill;
 #endif
 }
+
+#ifdef _WIN32
+void lowPriority() { SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS); }
+#else
+#include <sys/resource.h>
+void lowPriority() { setpriority(PRIO_PROCESS, 0, 10); }
+#endif

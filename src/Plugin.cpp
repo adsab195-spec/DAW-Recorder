@@ -109,7 +109,7 @@ private:
                 }
                 if (socket.write(&p, sizeof(p)) != (int) sizeof(p)) { socket.close(); connected = false; }
             }
-            wait(2);
+            wait(5);
         }
     }
 
