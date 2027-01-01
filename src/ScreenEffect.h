@@ -65,9 +65,9 @@ inline std::string buildEffect(const EffectSettings& s, const std::string& t, do
                                      : "hypot(X/W-0.5\\,(Y/H-0.5)*0.7)";
     const std::string focus = "255*clip((" + dist + "-" + std::to_string(band / 2) + ")*2.6\\,0\\,1)";
 
-    return "[0:v]fps=30,scale=1920:1080:force_original_aspect_ratio=decrease:flags=lanczos,pad=1920:1080:(ow-iw)/2:(oh-ih)/2,format=yuv444p,unsharp=5:5:1.2,format=gbrp[v];"
+    return "[0:v]fps=30,scale=1920:1080:force_original_aspect_ratio=decrease:flags=lanczos:in_color_matrix=bt709,pad=1920:1080:(ow-iw)/2:(oh-ih)/2,format=yuv444p,unsharp=5:5:1.2,format=gbrp[v];"
            "color=c=white:s=1920x1080:r=30,drawgrid=w=4:h=4:t=1:c=0xb0b0b0,format=gbrp[grid];"
-           "[v][grid]blend=all_mode=multiply:shortest=1,eq=contrast=1.3:brightness=0.02:gamma=1.15:saturation=1.4,format=gbrp,rgbashift=rh=-2:bh=2,"
+           "[v][grid]blend=all_mode=multiply:shortest=1,lutrgb=r='clip(val*1.16\\,0\\,255)':g='clip(val*1.16\\,0\\,255)':b='clip(val*1.16\\,0\\,255)',format=gbrp,rgbashift=rh=-2:bh=2,"
            "drawbox=x=0:y=0:w=iw:h=ih:color=black:t=3,perspective=" + quad
            + ":sense=destination:eval=frame:interpolation=cubic,split=3[sharp][a][b];" + lens("a", "near", k / 2) + lens("b", "far", k) +
            "[sharp]" + linear + "[s];"
@@ -78,5 +78,5 @@ inline std::string buildEffect(const EffectSettings& s, const std::string& t, do
            "[m2]lutrgb=r='max(val*2-maxval\\,0)':g='max(val*2-maxval\\,0)':b='max(val*2-maxval\\,0)'[rest];"
            "[s][near][half]maskedmerge[mid];[mid][far][rest]maskedmerge,"
            "lutrgb=r='pow(val/maxval\\,1/2.2)*maxval':g='pow(val/maxval\\,1/2.2)*maxval':b='pow(val/maxval\\,1/2.2)*maxval',"
-           "vignette=PI/6,format=yuv420p[out]";
+           "format=rgb24,vignette=PI/10," + std::string(seconds > 0 ? "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p" : "format=rgb24") + "[out]";
 }
