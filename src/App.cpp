@@ -491,7 +491,7 @@ private:
         out = source.getSiblingFile(source.getFileNameWithoutExtension() + "_3d.mp4").getNonexistentSibling();
         progress = out.withFileExtension("progress.txt");
         parts.clear();
-        args.addArray({ "-map", "0:a?", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-c:a", "copy",
+        args.addArray({ "-map", "0:a?", "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-c:a", "copy",
                         "-t", juce::String(duration, 3), "-stats_period", "0.2",
                         "-progress", progress.getFullPathName(), out.getFullPathName() });
         if (mux.start(args, 0))
