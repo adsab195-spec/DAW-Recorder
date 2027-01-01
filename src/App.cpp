@@ -189,8 +189,17 @@ private:
             a.addArray({ "-flush_packets", "1", "-muxdelay", "0", "-f", "mpegts", video.getFullPathName() });
             return a;
         };
+        // An encoder only counts once real video reaches the file.
         auto launch = [this](const juce::StringArray& a) {
-            return ffmpeg.start(a, 0) && (juce::Thread::sleep(700), ffmpeg.isRunning());
+            video.deleteFile();
+            if (! ffmpeg.start(a, 0)) return false;
+            for (int n = 0; n < 300 && ffmpeg.isRunning(); ++n) // up to about 6 s
+            {
+                if (video.getSize() > 1000) return true;
+                juce::Thread::sleep(20);
+            }
+            ffmpeg.kill();
+            return false;
         };
         const juce::String x264 = "-c:v libx264 -preset ultrafast -tune zerolatency -threads 4 -pix_fmt yuv420p";
        #if JUCE_WINDOWS
@@ -247,6 +256,20 @@ private:
             return true;
         for (int n = 0; n < count; ++n)
             if (launch(attempts[n])) { encoder = n; remember(attempts[n]); return true; }
+
+        // Nothing worked: save ffmpeg's own error messages for troubleshooting.
+        juce::String log;
+        for (auto a : attempts)
+        {
+            a.set(a.indexOf("-loglevel") + 1, "error");
+            a.insert(a.size() - 1, "-t");
+            a.insert(a.size() - 1, "1");
+            juce::ChildProcess test;
+            if (! test.start(a, juce::ChildProcess::wantStdErr)) { log << "ffmpeg could not start: " << a[0] << "\n"; continue; }
+            if (! test.waitForProcessToFinish(5000)) test.kill();
+            log << "\n== " << a.joinIntoString(" ") << "\n" << test.readAllProcessOutput();
+        }
+        out.getSiblingFile("dawrec_log.txt").replaceWithText(log);
         return false;
     }
 
@@ -337,7 +360,7 @@ private:
 
         if (! ok)
         {
-            message = "ffmpeg failed to start";
+            message = "Capture failed: see dawrec_log.txt";
             button.setButtonText("Record");
             return;
         }
