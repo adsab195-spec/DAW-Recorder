@@ -5,7 +5,7 @@
 #include "IconButton.h"
 #include "Effects.h"
 #include "Webcam.h"
-#include "ScreenEffect.h"
+#include "EffectPanel.h"
 #include "BinaryData.h"
 
 static juce::String findFfmpeg()
@@ -76,7 +76,7 @@ public:
         }
         openB.onClick = [this] { lastFile.startAsProcess(); };
         folderB.onClick = [this] { lastFile.revealToUser(); };
-        effectB.onClick = [this] { makeEffect(); };
+        effectB.onClick = [this] { openEffectPanel(); };
         bound = server.createListener(49555, "127.0.0.1");
         disk.startThread();
         setOpaque(true);
@@ -309,6 +309,7 @@ private:
         for (auto* b : { &stopB, &pauseB, &trashB })
             b->setVisible(on);
         bar = on;
+        panel.reset();
         pauseB.kind = IconButton::pause;
         trashB.kind = IconButton::trash;
         if (on)
@@ -452,18 +453,46 @@ private:
         else message = "Merge failed, raw files kept in Movies";
     }
 
-    // Writes a second copy with the effect; the original stays untouched.
-    void makeEffect()
+    void openEffectPanel()
     {
-        if (saving || recording || countEnd > 0 || ! lastFile.existsAsFile() || duration <= 0) return;
-        out = lastFile.getSiblingFile(lastFile.getFileNameWithoutExtension() + "_3d.mp4");
+        panel = std::make_unique<EffectPanel>(effectSettings);
+        panel->run = [this](EffectSettings e, bool preview) { effectSettings = e; makeEffect(preview); };
+        panel->closed = [this] {
+            effectSettings = panel->current();
+            juce::MessageManager::callAsync([self = juce::Component::SafePointer<Main>(this)] {
+                if (self != nullptr) self->panel.reset();
+            });
+        };
+    }
+
+    // Preview shows one still frame. Render writes a new copy; the original stays untouched.
+    void makeEffect(bool preview)
+    {
+        if (saving || recording || countEnd > 0 || ! source.existsAsFile() || duration <= 0) return;
+        const auto t = preview ? std::string("0.75")
+                               : "min(on/" + std::to_string((int) (duration * 30) + 1) + "\\,1)";
+        juce::StringArray args { findFfmpeg(), "-loglevel", "quiet", "-nostdin", "-y" };
+        auto png = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("dawrec_preview.png");
+        if (preview)
+            args.addArray({ "-ss", juce::String(duration / 2, 3) });
+        args.addArray({ "-i", source.getFullPathName(), "-filter_complex", juce::String(buildEffect(effectSettings, t, preview ? 0.0 : duration)),
+                        "-map", "[out]" });
+        if (preview)
+        {
+            png.deleteFile();
+            args.addArray({ "-frames:v", "1", png.getFullPathName() });
+            juce::ChildProcess still;
+            if (still.start(args, 0) && still.waitForProcessToFinish(30000) && png.existsAsFile())
+                png.startAsProcess();
+            else message = "Preview failed";
+            return;
+        }
+        out = source.getSiblingFile(source.getFileNameWithoutExtension() + "_3d.mp4").getNonexistentSibling();
         progress = out.withFileExtension("progress.txt");
         parts.clear();
-        juce::StringArray args { findFfmpeg(), "-loglevel", "quiet", "-nostdin", "-y", "-stats_period", "0.2",
-                                 "-progress", progress.getFullPathName(), "-i", lastFile.getFullPathName(),
-                                 "-filter_complex", screenEffect, "-map", "[out]", "-map", "0:a?",
-                                 "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-c:a", "copy",
-                                 "-t", juce::String(duration, 3), out.getFullPathName() };
+        args.addArray({ "-map", "0:a?", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-c:a", "copy",
+                        "-t", juce::String(duration, 3), "-stats_period", "0.2",
+                        "-progress", progress.getFullPathName(), out.getFullPathName() });
         if (mux.start(args, 0))
         {
             saving = true;
@@ -471,6 +500,9 @@ private:
             message = "Rendering 3D effect...";
             button.setEnabled(false);
             effectB.setEnabled(false);
+            juce::MessageManager::callAsync([self = juce::Component::SafePointer<Main>(this)] {
+                if (self != nullptr) self->panel.reset();
+            });
         }
     }
 
@@ -494,9 +526,10 @@ private:
             audio.deleteFile();
             message = "Saved (" + encoderName + ")";
             lastFile = out;
+            if (! out.getFileName().contains("_3d")) source = out;
             for (auto* b : { &openB, &folderB, &effectB }) b->setEnabled(true);
         }
-        else message = out.getFileName().endsWith("_3d.mp4") ? "3D effect failed" : "Merge failed, raw files kept in Movies";
+        else message = out.getFileName().contains("_3d") ? "3D effect failed" : "Merge failed, raw files kept in Movies";
     }
 
     // Audio starts with the first video frame. Silence is added only if the DAW stops sending.
@@ -605,7 +638,9 @@ private:
     Webcam webcam;
     juce::ToggleButton showCam { "Webcam (drag its frame, scroll to resize)" };
     juce::TextButton openB { "Open video" }, folderB { "Show folder" }, effectB { "3D effect" };
-    juce::File lastFile;
+    juce::File lastFile, source;
+    EffectSettings effectSettings;
+    std::unique_ptr<EffectPanel> panel;
     juce::TextButton mini { "-" }, close { "x" };
     double countEnd = 0;
     std::atomic<bool> rolling { false };
