@@ -1,6 +1,9 @@
+#ifndef AppVersion
+  #define AppVersion "1.0.0"
+#endif
 [Setup]
 AppName=DAW Recorder
-AppVersion=1.3.0
+AppVersion={#AppVersion}
 SetupIconFile=icon.ico
 UninstallDisplayIcon={app}\DAW Recorder.exe
 AppPublisher=AdsMusic

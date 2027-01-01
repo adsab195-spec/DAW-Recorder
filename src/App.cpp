@@ -2,6 +2,8 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <juce_audio_formats/juce_audio_formats.h>
 #include "Picker.h"
+#include "IconButton.h"
+#include "Effects.h"
 #include "BinaryData.h"
 
 static juce::String findFfmpeg()
@@ -36,16 +38,32 @@ public:
         button.onClick = [this] {
             if (recording) stop();
             else if (countEnd > 0) { countEnd = 0; button.setButtonText("Record"); }
-            else { countEnd = juce::Time::getMillisecondCounterHiRes() + 5000; button.setButtonText("Cancel"); }
+            else { countEnd = juce::Time::getMillisecondCounterHiRes() + (delay.getSelectedId() - 1) * 1000; button.setButtonText("Cancel"); }
         };
         pick.onClick = [this] { choose(); };
         full.onClick = [this] { region = {}; message = "Full screen"; };
         mini.onClick = [this] { getPeer()->setMinimised(true); };
         close.onClick = [] { juce::JUCEApplication::getInstance()->systemRequestedQuit(); };
+        for (auto* b : { &stopB, &pauseB, &trashB })
+            addChildComponent(b);
+        stopB.onClick = [this] { stop(); };
+        pauseB.onClick = [this] { togglePause(); };
+        trashB.onClick = [this] { discard(); };
+        for (auto* t : { &showClicks, &showKeys, &showHalo })
+            addAndMakeVisible(t);
+        showKeys.onClick = [this] { if (showKeys.getToggleState()) requestKeyAccess(); };
+        addAndMakeVisible(fps);
+        fps.addItem("30 fps", 30);
+        fps.addItem("60 fps", 60);
+        fps.setSelectedId(30);
+        addAndMakeVisible(delay);
+        for (int sec : { 0, 3, 5, 10 })
+            delay.addItem(sec == 0 ? juce::String("No countdown") : juce::String(sec) + " s countdown", sec + 1);
+        delay.setSelectedId(6);
         bound = server.createListener(49555, "127.0.0.1");
         disk.startThread();
         setOpaque(true);
-        setSize(340, 270);
+        setSize(340, 372);
         centreWithSize(getWidth(), getHeight());
         addToDesktop(juce::ComponentPeer::windowAppearsOnTaskbar);
         setAlwaysOnTop(true);
@@ -66,6 +84,18 @@ public:
     void paint(juce::Graphics& g) override
     {
         g.fillAll(juce::Colour(0xff111318));
+        if (bar)
+        {
+            const auto ms = bankedMs + (rolling ? juce::Time::getMillisecondCounterHiRes() - startMs : 0.0);
+            const int t = (int) (ms / 1000.0);
+            g.setColour(juce::Colour(paused ? 0xff9ca3af : 0xffff4d52));
+            g.setFont(18.0f);
+            g.drawText(juce::String(t / 60) + ":" + juce::String(t % 60).paddedLeft('0', 2),
+                       56, 0, 80, getHeight(), juce::Justification::centredLeft);
+            g.setColour(juce::Colour(0xff374151));
+            g.fillRect(140, 14, 1, 24);
+            return;
+        }
         g.setColour(juce::Colours::white);
         g.setFont(14.0f);
         g.drawImage(icon, juce::Rectangle<float>(14, 9, 22, 22));
@@ -95,11 +125,19 @@ public:
         g.drawText(! bound ? "Port busy: already open?" : signal ? "DAW connected" : "No DAW signal",
                    0, 90, getWidth(), 18, juce::Justification::centred);
         g.setColour(juce::Colour(0xff9ca3af));
-        g.drawText(message, 16, 242, getWidth() - 32, 18, juce::Justification::centred);
+        g.drawText(message, 16, getHeight() - 26, getWidth() - 32, 18, juce::Justification::centred);
     }
 
     void resized() override
     {
+        showClicks.setBounds(16, 242, 308, 24);
+        showKeys.setBounds(16, 266, 308, 24);
+        showHalo.setBounds(16, 290, 308, 24);
+        fps.setBounds(16, 318, 100, 24);
+        delay.setBounds(124, 318, 200, 24);
+        stopB.setBounds(12, 8, 36, 36);
+        pauseB.setBounds(160, 8, 36, 36);
+        trashB.setBounds(212, 8, 36, 36);
         close.setBounds(getWidth() - 36, 8, 26, 24);
         mini.setBounds(getWidth() - 66, 8, 26, 24);
         button.setBounds(16, 116, 308, 44);
@@ -133,15 +171,13 @@ private:
         });
     }
 
-    void start()
+    bool launchVideo()
     {
-        auto folder = juce::File::getSpecialLocation(juce::File::userMoviesDirectory);
-        folder.createDirectory();
-        out = folder.getNonexistentChildFile("rec_" + juce::Time::getCurrentTime().formatted("%Y%m%d_%H%M%S"), ".mp4");
-        video = out.withFileExtension("video.ts");
+        {
+            const juce::ScopedLock sl(lock);
+            video = out.withFileExtension("part" + juce::String(parts.size()) + ".ts");
+        }
         video.deleteFile();
-        audio = out.withFileExtension("audio.wav");
-
         juce::StringArray args { findFfmpeg(), "-loglevel", "quiet", "-nostdin", "-y" };
         const auto* d = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay();
         juce::String filter = "scale=trunc(iw/2)*2:trunc(ih/2)*2";
@@ -157,16 +193,103 @@ private:
         bool ok = false;
        #if JUCE_WINDOWS
         auto px = [d](int v) { return juce::String(juce::roundToInt(v * d->scale)); };
-        juce::String dda = "ddagrab=framerate=30";
+        juce::String dda = "ddagrab=framerate=" + juce::String(fps.getSelectedId());
         if (! region.isEmpty())
             dda += ":offset_x=" + px(region.getX()) + ":offset_y=" + px(region.getY())
                  + ":video_size=" + px(region.getWidth()) + "x" + px(region.getHeight());
         auto first = args;
         first.addArray({ "-f", "lavfi", "-i", dda });
         ok = launch(encode(first, "hwdownload,format=bgra," + filter));
+        return ok;
+    }
+
+    void setBar(bool on)
+    {
+        for (juce::Component* c : { (juce::Component*) &button, (juce::Component*) &pick, (juce::Component*) &full,
+                                    (juce::Component*) &offset, (juce::Component*) &mini, (juce::Component*) &close,
+                                    (juce::Component*) &showClicks, (juce::Component*) &showKeys, (juce::Component*) &showHalo,
+                                    (juce::Component*) &fps, (juce::Component*) &delay })
+            c->setVisible(! on);
+        for (auto* b : { &stopB, &pauseB, &trashB })
+            b->setVisible(on);
+        bar = on;
+        pauseB.kind = IconButton::pause;
+        trashB.kind = IconButton::trash;
+        if (on)
+        {
+            home = getPosition();
+            const auto a = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay()->userArea;
+            setBounds(a.getRight() - 290, a.getBottom() - 72, 270, 52);
+        }
+        else setBounds(home.x, home.y, 340, 372);
+        pillShape(getPeer()->getNativeHandle(), on);
+    }
+
+    void endSegment() // call with the lock held
+    {
+        if (! rolling) return;
+        parts.add(video.getFullPathName());
+        lengths.add((double) (written - segmentStart) / sampleRate);
+        bankedMs += juce::Time::getMillisecondCounterHiRes() - startMs;
+        rolling = false;
+    }
+
+    void togglePause()
+    {
+        if (! paused)
+        {
+            ffmpeg.kill();
+            const juce::ScopedLock sl(lock);
+            endSegment();
+            paused = true;
+        }
+        else if (launchVideo())
+            paused = false;
+        pauseB.kind = paused ? IconButton::play : IconButton::pause;
+        pauseB.repaint();
+    }
+
+    void discard()
+    {
+        if (trashB.kind != IconButton::confirm) // second click within 3 s deletes
+        {
+            trashB.kind = IconButton::confirm;
+            confirmUntil = juce::Time::getMillisecondCounter() + 3000;
+            trashB.repaint();
+            return;
+        }
+        ffmpeg.kill();
+        {
+            const juce::ScopedLock sl(lock);
+            recording = false;
+            writer.reset();
+        }
+        for (auto& f : parts) juce::File(f).deleteFile();
+        video.deleteFile();
+        audio.deleteFile();
+        pick.setEnabled(true);
+        full.setEnabled(true);
+        button.setButtonText("Record");
+        message = "Recording deleted";
+        setBar(false);
+    }
+
+    void start()
+    {
+        auto folder = juce::File::getSpecialLocation(juce::File::userMoviesDirectory);
+        folder.createDirectory();
+        out = folder.getNonexistentChildFile("rec_" + juce::Time::getCurrentTime().formatted("%Y%m%d_%H%M%S"), ".mp4");
+        video = out.withFileExtension("video.ts");
+        video.deleteFile();
+        audio = out.withFileExtension("audio.wav");
+
+        parts.clear();
+        lengths.clear();
+        const bool ok = launchVideo();
+
         if (! ok) // some laptops and remote desktops do not support ddagrab
         {
-            args.addArray({ "-f", "gdigrab", "-framerate", "30" });
+            args.addArray({ "-f", "gdigrab", "-framerate", juce::String(fps.getSelectedId()) });
             if (! region.isEmpty())
                 args.addArray({ "-offset_x", px(region.getX()), "-offset_y", px(region.getY()),
                                 "-video_size", px(region.getWidth()) + "x" + px(region.getHeight()) });
@@ -174,7 +297,7 @@ private:
             ok = launch(encode(args, filter));
         }
        #else
-        args.addArray({ "-f", "avfoundation", "-capture_cursor", "1", "-framerate", "30", "-i", "Capture screen 0:none" });
+        args.addArray({ "-f", "avfoundation", "-capture_cursor", "1", "-framerate", juce::String(fps.getSelectedId()), "-i", "Capture screen 0:none" });
         if (! region.isEmpty()) // fractions work at any Retina scale
         {
             const auto a = d->totalArea;
@@ -203,12 +326,15 @@ private:
         stream.release();
         writer = std::make_unique<juce::AudioFormatWriter::ThreadedWriter>(wav.release(), disk, 1 << 18);
         written = 0;
+        bankedMs = 0;
         rolling = false;
+        paused = false;
         recording = true;
         pick.setEnabled(false);
         full.setEnabled(false);
         button.setButtonText("Stop");
         message = "Recording";
+        setBar(true);
     }
 
     void stop()
@@ -216,6 +342,7 @@ private:
         ffmpeg.kill(); // MPEG-TS stays readable when ffmpeg is killed
         {
             const juce::ScopedLock sl(lock);
+            endSegment();
             recording = false;
             writer.reset();
         }
@@ -223,12 +350,19 @@ private:
         pick.setEnabled(true);
         full.setEnabled(true);
 
+        setBar(false);
+        juce::String list;
+        for (int n = 0; n < parts.size(); ++n)
+            list << "file '" << parts[n].replace("\\", "/").replace("'", "'\\''") << "'\n"
+                 << "duration " << juce::String(lengths[n], 4) << "\n";
+        auto listFile = out.withFileExtension("list.txt");
+        listFile.replaceWithText(list);
         duration = (double) written / sampleRate;
         progress = out.withFileExtension("progress.txt");
         const double shift = offset.getValue() / 1000.0; // positive = audio later
         juce::StringArray args { findFfmpeg(), "-loglevel", "quiet", "-nostdin", "-y",
                                  "-stats_period", "0.2", "-progress", progress.getFullPathName(),
-                                 "-i", video.getFullPathName(),
+                                 "-f", "concat", "-safe", "0", "-i", listFile.getFullPathName(),
                                  shift >= 0 ? "-itsoffset" : "-ss", juce::String(std::abs(shift)),
                                  "-i", audio.getFullPathName(), "-c:v", "copy", "-c:a", "aac", "-b:a", "256k",
                                  "-shortest", out.getFullPathName() };
@@ -256,6 +390,8 @@ private:
         progress.deleteFile();
         if (mux.getExitCode() == 0 && out.existsAsFile())
         {
+            for (auto& f : parts) juce::File(f).deleteFile();
+            out.withFileExtension("list.txt").deleteFile();
             video.deleteFile();
             audio.deleteFile();
             message = "Saved " + out.getFileName();
@@ -303,11 +439,12 @@ private:
             }
 
             const juce::ScopedLock sl(lock);
-            if (! recording) continue;
+            if (! recording || paused) continue;
             if (! rolling)
             {
                 if (video.getSize() == 0) continue;
                 startMs = juce::Time::getMillisecondCounterHiRes();
+                segmentStart = written;
                 rolling = true;
             }
             if (got && p.rate == (juce::uint32) sampleRate)
@@ -315,7 +452,7 @@ private:
                 if (writer->write(ch, 256)) written += 256;
             }
             else if (juce::Time::getMillisecondCounter() - lastPacket.load() > 500)
-                addSilence((juce::int64) ((juce::Time::getMillisecondCounterHiRes() - startMs) * 0.001 * sampleRate));
+                addSilence(segmentStart + (juce::int64) ((juce::Time::getMillisecondCounterHiRes() - startMs) * 0.001 * sampleRate));
         }
     }
 
@@ -323,6 +460,16 @@ private:
     {
         if (countEnd > 0 && juce::Time::getMillisecondCounterHiRes() >= countEnd) { countEnd = 0; start(); }
         if (saving) updateSaving();
+        effects.active = recording && ! paused;
+        effects.clicks = showClicks.getToggleState();
+        effects.keys = showKeys.getToggleState();
+        effects.halo = showHalo.getToggleState();
+        effects.area = region;
+        if (trashB.kind == IconButton::confirm && juce::Time::getMillisecondCounter() > confirmUntil)
+        {
+            trashB.kind = IconButton::trash;
+            trashB.repaint();
+        }
         repaint();
     }
 
@@ -340,6 +487,19 @@ private:
     double duration = 0;
     int percent = 0;
     bool saving = false;
+    IconButton stopB { IconButton::stop }, pauseB { IconButton::pause }, trashB { IconButton::trash };
+    juce::StringArray parts;
+    juce::Array<double> lengths;
+    juce::Point<int> home;
+    juce::int64 segmentStart = 0;
+    double bankedMs = 0;
+    juce::uint32 confirmUntil = 0;
+    std::atomic<bool> paused { false };
+    bool bar = false;
+    juce::ToggleButton showClicks { "Show mouse buttons ||| (drag to move)" }, showKeys { "Show keyboard keys" },
+                       showHalo { "Highlight cursor" };
+    juce::ComboBox fps, delay;
+    Effects effects;
     juce::TextButton mini { "-" }, close { "x" };
     double countEnd = 0;
     std::atomic<bool> rolling { false };
@@ -358,7 +518,7 @@ private:
 struct App : juce::JUCEApplication
 {
     const juce::String getApplicationName() override { return "DAW Recorder"; }
-    const juce::String getApplicationVersion() override { return "1.0.0"; }
+    const juce::String getApplicationVersion() override { return JUCE_APPLICATION_VERSION_STRING; }
     void initialise(const juce::String&) override { window = std::make_unique<Main>(); }
     void shutdown() override { window.reset(); }
     std::unique_ptr<Main> window;

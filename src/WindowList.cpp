@@ -64,3 +64,16 @@ void styleWindow(void* view)
     ((void (*)(id, SEL, unsigned long)) objc_msgSend)(window, sel_registerName("setSharingType:"), 0);
 }
 #endif
+
+void pillShape(void* handle, bool pill)
+{
+#ifdef _WIN32
+    auto h = (HWND) handle;
+    RECT r;
+    GetWindowRect(h, &r);
+    const int w = r.right - r.left, t = r.bottom - r.top;
+    SetWindowRgn(h, pill ? CreateRoundRectRgn(0, 0, w + 1, t + 1, t, t) : nullptr, TRUE);
+#else
+    (void) handle; (void) pill;
+#endif
+}

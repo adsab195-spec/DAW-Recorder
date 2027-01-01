@@ -1,5 +1,9 @@
 cmake_minimum_required(VERSION 3.22)
-project(DawRecorder VERSION 1.0.0 LANGUAGES C CXX)
+# The release tag passes -DAPP_VERSION; local builds use 1.0.0.
+if(NOT APP_VERSION)
+    set(APP_VERSION 1.0.0)
+endif()
+project(DawRecorder VERSION ${APP_VERSION} LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
@@ -19,7 +23,7 @@ target_sources(RecorderSend PRIVATE src/Plugin.cpp)
 
 juce_add_gui_app(Recorder PRODUCT_NAME "DAW Recorder" COMPANY_NAME "AdsMusic"
     ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/assets/icon.png" BUNDLE_ID com.dawrecorder.app)
-target_sources(Recorder PRIVATE src/App.cpp src/WindowList.cpp)
+target_sources(Recorder PRIVATE src/App.cpp src/WindowList.cpp src/Input.cpp)
 if(WIN32)
     target_link_libraries(Recorder PRIVATE dwmapi)
 elseif(APPLE)
@@ -28,6 +32,9 @@ endif()
 
 juce_add_binary_data(Assets SOURCES assets/icon.png)
 target_link_libraries(Recorder PRIVATE Assets)
+
+target_compile_definitions(Recorder PRIVATE
+    JUCE_APPLICATION_VERSION_STRING="$<TARGET_PROPERTY:Recorder,JUCE_VERSION>")
 
 foreach(t RecorderSend Recorder)
     target_compile_definitions(${t} PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0)

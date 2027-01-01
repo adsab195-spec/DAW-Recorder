@@ -48,10 +48,20 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Set version from the tag (v1.7 becomes 1.7)
+        shell: bash
+        run: |
+          V="${RELEASE_TAG#v}"
+          V="${V:-1.0.0}"
+          if ! [[ "$V" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]]; then
+            echo "::error::Use a tag like v1.7 or v1.7.1"; exit 1
+          fi
+          echo "VERSION=$V" >> "$GITHUB_ENV"
+
       - name: Build
         shell: bash
         run: |
-          cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=${{ matrix.minos }}
+          cmake -B build -DAPP_VERSION="$VERSION" -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=${{ matrix.minos }}
           cmake --build build --config Release --parallel 4
 
       - name: Bundle ffmpeg and make installer (Windows)
@@ -63,7 +73,7 @@ jobs:
           Copy-Item (Get-ChildItem build -Recurse -Filter "DAW Recorder.exe")[0].FullName out
           Copy-Item (Get-ChildItem build -Recurse -Directory -Filter "Recorder Send.vst3")[0].FullName out -Recurse
           Copy-Item "$env:ChocolateyInstall\lib\ffmpeg\tools\ffmpeg\bin\ffmpeg.exe" out
-          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer\setup.iss
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DAppVersion=$env:VERSION" installer\setup.iss
           if ($LASTEXITCODE -ne 0) { throw "Installer failed" }
 
       - name: Bundle ffmpeg and make installer (macOS)
@@ -84,7 +94,7 @@ jobs:
           i=0
           while /usr/libexec/PlistBuddy -c "Set :$i:BundleIsRelocatable false" parts.plist 2>/dev/null; do i=$((i+1)); done
           pkgbuild --root root --component-plist parts.plist --identifier com.dawrecorder.pkg \
-            --version 1.3.0 --install-location / "DawRecorder-${{ matrix.label }}.pkg"
+            --version "$VERSION" --install-location / "DawRecorder-${{ matrix.label }}.pkg"
 
       - name: Attach to release
         if: env.RELEASE_TAG != ''
